@@ -131,6 +131,21 @@ return {
       { "<leader>gv", "<cmd>DiffviewOpen<cr>", desc = "Diffview Open" },
       { "<leader>gi", "<cmd>DiffviewFileHistory<cr>", desc = "Diffview File History" },
     },
+    opts = {
+      keymaps = {
+        -- Diffview only maps `-` in the file panel; map it in the diff panes too.
+        view = {
+          {
+            "n",
+            "-",
+            function()
+              require("diffview.actions").toggle_stage_entry()
+            end,
+            { desc = "Stage / unstage file" },
+          },
+        },
+      },
+    },
   },
   {
     "juacker/git-link.nvim",
