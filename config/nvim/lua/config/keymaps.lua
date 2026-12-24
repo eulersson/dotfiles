@@ -129,6 +129,13 @@ map("n", "<leader>;", function()
   Snacks.dashboard()
 end, { desc = "Dashboard" })
 
+-- Pick one of the repo's git worktrees and :cd into it. LazyVim's root is the cwd
+-- (see root_spec in options.lua), so Lazygit, the pickers and the explorer follow.
+-- Preview below the list: worktree paths are long and get cut off beside it.
+map("n", "<leader>gw", function()
+  require("fzf-lua").git_worktrees({ winopts = { preview = { layout = "vertical" } } })
+end, { desc = "Switch Worktree" })
+
 -- Toggle status bar
 map("n", "<leader>ue", function()
   if vim.o.laststatus == 0 then
