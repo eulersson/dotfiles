@@ -317,10 +317,15 @@ If you want to check all the maps you can use `:map` and search through it.
 | Space g u | Copy remote git repository link to code                            |
 | Space g b | Show git blame for current line (committer, date, message)         |
 | Space g E | Git Explorer using current file's git root (useful for submodules) |
+| Space g w | Pick a git worktree and move nvim's working directory into it      |
 
 > `gh`/`gh_` also work on **new/untracked** files — a custom mini.diff source
 > gives them an empty reference so their lines can be staged (see
 > `lua/plugins/git.lua`).
+>
+> In the `Space g w` list, type `!.claude` to leave only the main checkout.
+> `⌃ + x` deletes the selected worktree (it asks first). Files already open stay
+> on the previous worktree's copy, so reopen them with `Space Space`.
 
 ### Diffview
 
