@@ -1,8 +1,9 @@
 #!/bin/sh
-# Set kitty `background_opacity` to $1 and rewrite the `@opacity` suffix on
-# every color in `transparent_background_colors` to match. Kitty snapshots
-# the inherited opacity at config-load time, so without rewriting + reloading
-# the per-color cells stay frozen at the static config value.
+# Set `background_opacity` in kitty.conf to $1, rewrite the `@opacity` suffix
+# on every color in `transparent_background_colors` to match, and reload.
+# The value has to live in the file: kitty reloads by itself shortly after
+# kitty.conf changes (`auto_reload_config`, on by default), which would undo
+# an opacity set only at runtime with `kitten @ set-background-opacity`.
 
 opacity="${1:-0.75}"
 
@@ -20,12 +21,12 @@ with open(path) as f:
     lines = f.readlines()
 token_re = re.compile(r'(#[0-9a-fA-F]{6})(?:@[0-9.]+)?')
 for i, line in enumerate(lines):
-    if line.startswith('transparent_background_colors'):
+    if line.startswith('background_opacity'):
+        lines[i] = re.sub(r'[0-9.]+', opa, line, count=1)
+    elif line.startswith('transparent_background_colors'):
         lines[i] = token_re.sub(lambda m: f'{m.group(1)}@{opa}', line)
-        break
 with open(path, 'w') as f:
     f.writelines(lines)
 EOF
 
 kitten @ --to "$socket" load-config
-kitten @ --to "$socket" set-background-opacity "$opacity"
