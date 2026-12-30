@@ -3,13 +3,15 @@ return {
     -- Let mini.diff stage lines from new/untracked files with `gh`.
     --
     -- mini.diff's git source diffs the buffer against git's index. When git has
-    -- no index content for a file (untracked, intent-to-add, or empty), it
-    -- unsets the reference text and `gh` errors with "Buffer has no reference
-    -- text". This adds a custom source, tried before the git source, that
-    -- claims exactly those files and gives them an empty reference (so every
-    -- line shows as "added" and is stageable). Files that already have index
-    -- content, ignored files and files inside `.git` fall through to the
-    -- default git source, unchanged.
+    -- no index content for a file (untracked, or unstaged again), it unsets the
+    -- reference text and `gh` errors with "Buffer has no reference text". This
+    -- adds a custom source, tried before the git source, that uses the file's
+    -- index content as reference, or an empty one when there is none (so every
+    -- line shows as "added" and is stageable). It claims tracked files too:
+    -- mini.diff picks a buffer's source only once, so a file that was staged
+    -- when its buffer opened and is unstaged later would otherwise stay on the
+    -- git source with no reference. Ignored files and files inside `.git` fall
+    -- through to the default git source, unchanged.
     "mini.diff",
     opts = function(_, opts)
       local MiniDiff = require("mini.diff")
@@ -45,16 +47,26 @@ return {
         end)
       end
 
-      -- Re-read the file's index blob and update the reference (main thread).
+      -- Read the file's index blob into the reference, or an empty reference if
+      -- the index has none (untracked). Async, so an index change with many
+      -- buffers open does not block the editor; `text` turns CRLF into LF like
+      -- the git source does. A read is dropped if a newer one was started or
+      -- the buffer was detached meanwhile.
+      local ref_seq = {}
       local function refresh_ref(buf_id, dir, base)
-        if not vim.api.nvim_buf_is_valid(buf_id) then
-          return
-        end
-        local out = vim.fn.system({ "git", "-C", dir, "show", ":0:./" .. base })
-        if vim.v.shell_error ~= 0 then
-          out = "" -- untracked (e.g. unstaged back out): empty reference
-        end
-        pcall(MiniDiff.set_ref_text, buf_id, (out:gsub("\r\n", "\n")))
+        local seq = (ref_seq[buf_id] or 0) + 1
+        ref_seq[buf_id] = seq
+        local cmd = { "git", "-C", dir, "show", ":0:./" .. base }
+        vim.system(
+          cmd,
+          { text = true },
+          vim.schedule_wrap(function(res)
+            if ref_seq[buf_id] ~= seq or not vim.api.nvim_buf_is_valid(buf_id) then
+              return
+            end
+            pcall(MiniDiff.set_ref_text, buf_id, res.code == 0 and res.stdout or "")
+          end)
+        )
       end
 
       -- Watch `.git` for `index` changes, mirroring mini.diff's git source, so
@@ -75,8 +87,8 @@ return {
         watchers[buf_id] = { fs_event = fs_event, timer = timer }
       end
 
-      local untracked_source = {
-        name = "untracked",
+      local index_source = {
+        name = "git_index",
         attach = function(buf_id)
           local path = buf_path(buf_id)
           if path == "" or vim.fn.filereadable(path) == 0 then
@@ -92,35 +104,32 @@ return {
           if in_tree ~= "true" then
             return false -- inside `.git` (e.g. COMMIT_EDITMSG)
           end
-          -- Size of the file's blob at index stage 0. Errors if not in the
-          -- index (untracked); "0" if in the index but empty (intent-to-add).
-          local scode, size = git(dir, { "cat-file", "-s", ":0:./" .. base })
-          if scode == 0 and tonumber(size) and tonumber(size) > 0 then
-            return false -- has index content: let the git source handle it
-          end
+          -- Tracked files are never reported, even if a pattern matches them.
           if git(dir, { "check-ignore", "-q", "--", base }) == 0 then
             return false -- ignored: `git add` would refuse to stage it
           end
-          MiniDiff.set_ref_text(buf_id, "") -- no index content: empty reference
           start_watch(buf_id, git_dir, dir, base)
+          refresh_ref(buf_id, dir, base)
           return true
         end,
         detach = function(buf_id)
           stop_watch(buf_id)
+          ref_seq[buf_id] = nil
         end,
         apply_hunks = function(buf_id, hunks)
           local path = buf_path(buf_id)
           local dir = vim.fn.fnamemodify(path, ":h")
           local base = vim.fn.fnamemodify(path, ":t")
-          -- Give git an index entry so the patch can be applied to it, then
-          -- reuse the git source's patch machinery to stage the hunks. The
-          -- index watcher refreshes the reference once `git apply` finishes.
+          -- Give an untracked file an index entry so the patch can be applied
+          -- to it (a no-op for files already in the index), then reuse the git
+          -- source's patch machinery to stage the hunks. The index watcher
+          -- refreshes the reference once `git apply` finishes.
           git(dir, { "add", "--intent-to-add", "--", base })
           git_source.apply_hunks(buf_id, hunks)
         end,
       }
 
-      opts.source = { untracked_source, git_source }
+      opts.source = { index_source, git_source }
       return opts
     end,
   },
