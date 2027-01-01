@@ -47,13 +47,30 @@ return {
         end)
       end
 
+      -- Put the new index content in Diffview's index pane too, if it has one for
+      -- the file. Diffview only looks for changes every second, and it keeps
+      -- showing the old content if the file is open in two of its tabs. A pane
+      -- with edits of its own is left alone.
+      local function refresh_pane(pane, text)
+        for _, buf_id in ipairs(vim.api.nvim_list_bufs()) do
+          if vim.api.nvim_buf_get_name(buf_id) == pane and not vim.bo[buf_id].modified then
+            local lines = vim.split(text:gsub("\n$", ""), "\n")
+            vim.api.nvim_buf_set_lines(buf_id, 0, -1, false, lines)
+            vim.bo[buf_id].modified = false
+            for _, win in ipairs(vim.fn.win_findbuf(buf_id)) do
+              vim.api.nvim_win_call(win, vim.cmd.diffupdate)
+            end
+          end
+        end
+      end
+
       -- Read the file's index blob into the reference, or an empty reference if
       -- the index has none (untracked). Async, so an index change with many
       -- buffers open does not block the editor; `text` turns CRLF into LF like
       -- the git source does. A read is dropped if a newer one was started or
       -- the buffer was detached meanwhile.
       local ref_seq = {}
-      local function refresh_ref(buf_id, dir, base)
+      local function refresh_ref(buf_id, dir, base, pane)
         local seq = (ref_seq[buf_id] or 0) + 1
         ref_seq[buf_id] = seq
         local cmd = { "git", "-C", dir, "show", ":0:./" .. base }
@@ -65,17 +82,20 @@ return {
               return
             end
             pcall(MiniDiff.set_ref_text, buf_id, res.code == 0 and res.stdout or "")
+            if res.code == 0 then
+              refresh_pane(pane, res.stdout)
+            end
           end)
         )
       end
 
       -- Watch `.git` for `index` changes, mirroring mini.diff's git source, so
       -- staging via `gh` (or externally) live-updates the reference and gutter.
-      local function start_watch(buf_id, git_dir, dir, base)
+      local function start_watch(buf_id, git_dir, dir, base, pane)
         stop_watch(buf_id)
         local fs_event, timer = vim.loop.new_fs_event(), vim.loop.new_timer()
         local on_index = vim.schedule_wrap(function()
-          refresh_ref(buf_id, dir, base)
+          refresh_ref(buf_id, dir, base, pane)
         end)
         fs_event:start(git_dir, { recursive = false }, function(_, filename)
           if filename ~= "index" then
@@ -96,11 +116,12 @@ return {
           end
           local dir = vim.fn.fnamemodify(path, ":h")
           local base = vim.fn.fnamemodify(path, ":t")
-          local code, out = git(dir, { "rev-parse", "--path-format=absolute", "--git-dir", "--is-inside-work-tree" })
+          local args = { "rev-parse", "--path-format=absolute", "--git-dir", "--is-inside-work-tree", "--show-prefix" }
+          local code, out = git(dir, args)
           if code ~= 0 then
             return false -- not a git repo
           end
-          local git_dir, in_tree = unpack(vim.split(out, "\n"))
+          local git_dir, in_tree, prefix = unpack(vim.split(out, "\n"))
           if in_tree ~= "true" then
             return false -- inside `.git` (e.g. COMMIT_EDITMSG)
           end
@@ -108,8 +129,9 @@ return {
           if git(dir, { "check-ignore", "-q", "--", base }) == 0 then
             return false -- ignored: `git add` would refuse to stage it
           end
-          start_watch(buf_id, git_dir, dir, base)
-          refresh_ref(buf_id, dir, base)
+          local pane = "diffview://" .. git_dir .. "/:0:/" .. (prefix or "") .. base
+          start_watch(buf_id, git_dir, dir, base, pane)
+          refresh_ref(buf_id, dir, base, pane)
           return true
         end,
         detach = function(buf_id)
@@ -155,6 +177,27 @@ return {
         },
       },
     },
+    config = function(_, opts)
+      require("diffview").setup(opts)
+
+      -- Diffview leaves the index pane of a new file empty, and decides so only
+      -- when it first lists the file. Decide it again on each update, so that
+      -- the lines staged since then show up (or go away, if unstaged).
+      local FileEntry = require("diffview.scene.file_entry").FileEntry
+      local validate_stage_buffers = FileEntry.validate_stage_buffers
+      function FileEntry:validate_stage_buffers(...)
+        for _, side in ipairs({ "a", "b" }) do
+          local file = self.layout[side] and self.layout[side].file
+          local ok, empty = pcall(self.layout.should_null, file and file.rev, self.status, side)
+          if file and ok and file.nulled ~= empty then
+            file:dispose_buffer()
+            file.nulled = empty
+            file.binary = nil -- it takes a missing file for a binary one
+          end
+        end
+        return validate_stage_buffers(self, ...)
+      end
+    end,
   },
   {
     "juacker/git-link.nvim",
