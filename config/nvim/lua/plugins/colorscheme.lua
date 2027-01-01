@@ -8,6 +8,10 @@ return {
       on_highlights = function(hl, c)
         hl["@markup.strong"] = { fg = c.magenta, bold = true }
         hl["@markup.italic"] = { fg = c.blue, italic = true }
+        -- Git line counts over the status bar (see statusline.lua).
+        hl.GitCountUnstaged = { fg = c.green }
+        hl.GitCountStaged = { fg = c.blue }
+        hl.GitCountDim = { fg = c.fg_dark }
       end,
     },
   },
